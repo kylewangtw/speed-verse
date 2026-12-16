@@ -1,280 +1,273 @@
 // === Constants ===
 const MILE_TO_KM = 1.60934;
-const STORAGE_KEY = 'speedverse_data';
+const STORAGE_KEY = 'speedverse_v2';
+const MIN_CHIPS = [4, 5, 6, 7, 8, 9, 10, 11, 12];
+const SEC_CHIPS = [0, 15, 30, 45];
 
-// === DOM Elements: Converter ===
-const speedInput = document.getElementById('speed-input');
-const paceMinInput = document.getElementById('pace-min');
-const paceSecInput = document.getElementById('pace-sec');
-const speedUnitBtn = document.getElementById('speed-unit-btn');
-const paceUnitBtn = document.getElementById('pace-unit-btn');
-const speedUnitLabel = document.getElementById('speed-unit');
-const paceUnitLabel = document.getElementById('pace-unit');
-const convertBtn = document.getElementById('convert-btn');
-const clearBtn = document.getElementById('clear-btn');
-const resultDisplay = document.getElementById('result-display');
+// === State (pace is always stored as seconds per chosen unit) ===
+const state = {
+  unit: 'km',      // 'km' | 'mi'
+  step: 0.1,       // treadmill button increment
+  paceSec: 480,    // seconds per km (or per mile)
+  plan: []         // [{label, paceSec, unit}]
+};
+let lastRacePaceKm = null; // sec/km from race calculator
 
-// === DOM Elements: Race Calculator ===
-const raceDistInput = document.getElementById('race-distance');
-const raceHrInput = document.getElementById('race-hr');
-const raceMinInput = document.getElementById('race-min');
-const raceSecInput = document.getElementById('race-sec');
-const raceDistUnitBtn = document.getElementById('race-dist-unit-btn');
-const raceDistUnitLabel = document.getElementById('race-dist-unit');
-const raceCalcBtn = document.getElementById('race-calc-btn');
-const raceClearBtn = document.getElementById('race-clear-btn');
-const raceResultDisplay = document.getElementById('race-result-display');
-const quickBtns = document.querySelectorAll('.quick-btn');
+const $ = (id) => document.getElementById(id);
 
-// === DOM Elements: Tabs ===
+// === DOM: Tabs / Race ===
 const tabBtns = document.querySelectorAll('.tab-btn');
 const panels = document.querySelectorAll('.panel');
+const raceDistInput = $('race-distance');
+const raceHrInput = $('race-hr');
+const raceMinInput = $('race-min');
+const raceSecInput = $('race-sec');
+const raceDistUnitBtn = $('race-dist-unit-btn');
+const raceDistUnitLabel = $('race-dist-unit');
+const raceCalcBtn = $('race-calc-btn');
+const raceClearBtn = $('race-clear-btn');
+const raceResultDisplay = $('race-result-display');
+const raceUseBtn = $('race-use-btn');
+const quickBtns = document.querySelectorAll('.quick-btn');
+let raceDistUnit = 'km';
 
-// === State ===
-let speedUnit = 'km/h';   // 'km/h' or 'mph'
-let paceUnit = 'min/km';  // 'min/km' or 'min/mile'
-let raceDistUnit = 'km';  // 'km' or 'mi'
-let lastEditedField = 'speed'; // 'speed' or 'pace'
+// === Core math ===
+// 3600 sec/h: pace(sec per unit) <-> speed(unit per hour)
+const paceToSpeed = (sec) => 3600 / sec;
+const speedToPace = (spd) => 3600 / spd;
+const unitSpeed = () => (state.unit === 'km' ? 'km/h' : 'mph');
+const unitPace = () => (state.unit === 'km' ? '/km' : '/mile');
 
-// === Initialization ===
-function init() {
-  loadFromStorage();
-  bindEvents();
-  updateUnitLabels();
+function roundToStep(v) {
+  const s = state.step;
+  return Math.round(v / s) * s;
+}
+function fmtSpeed(v) {
+  const decimals = state.step >= 1 ? 0 : 1;
+  // step 1.0 still shows one decimal so "7.0" reads like a treadmill display
+  return v.toFixed(Math.max(decimals, 1));
+}
+function fmtPace(sec) {
+  const total = Math.round(sec);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
-// === Tab Navigation ===
-function bindTabEvents() {
-  tabBtns.forEach(btn => {
-    btn.addEventListener('click', () => {
-      const targetId = btn.getAttribute('aria-controls');
-      tabBtns.forEach(b => {
-        b.classList.remove('active');
-        b.setAttribute('aria-selected', 'false');
-      });
-      panels.forEach(p => {
-        p.classList.remove('active');
-        p.hidden = true;
-      });
-      btn.classList.add('active');
-      btn.setAttribute('aria-selected', 'true');
-      const panel = document.getElementById(targetId);
-      panel.classList.add('active');
-      panel.hidden = false;
-    });
+// === Render ===
+function render() {
+  const speed = roundToStep(paceToSpeed(state.paceSec));
+  const safeSpeed = speed > 0 ? speed : state.step;
+  const actualPace = speedToPace(safeSpeed);
+  const diff = Math.round(actualPace - state.paceSec);
+
+  $('hero-speed').textContent = fmtSpeed(safeSpeed);
+  $('hero-unit').textContent = unitSpeed();
+  $('pace-readout').textContent = fmtPace(state.paceSec);
+  $('pace-unit-label').textContent = unitPace();
+
+  let sub;
+  if (Math.abs(diff) === 0) {
+    sub = `剛好 = 配速 ${fmtPace(state.paceSec)} ${unitPace()}`;
+  } else {
+    const dir = diff > 0 ? '慢' : '快';
+    sub = `實際配速 ${fmtPace(actualPace)} ${unitPace()}（比課表${dir} ${Math.abs(diff)} 秒）`;
+  }
+  $('hero-sub').textContent = sub;
+
+  // chips
+  const curMin = Math.floor(state.paceSec / 60);
+  const curSec = state.paceSec % 60;
+  buildChips('min-chips', MIN_CHIPS, curMin, (v) => String(v), (v) => {
+    state.paceSec = v * 60 + (state.paceSec % 60);
+    afterChange();
+  });
+  buildChips('sec-chips', SEC_CHIPS, curSec, (v) => ':' + String(v).padStart(2, '0'), (v) => {
+    state.paceSec = Math.floor(state.paceSec / 60) * 60 + v;
+    afterChange();
+  });
+
+  // settings
+  document.querySelectorAll('#step-seg .seg-btn').forEach((b) =>
+    b.classList.toggle('active', parseFloat(b.dataset.step) === state.step));
+  document.querySelectorAll('#unit-seg .seg-btn').forEach((b) =>
+    b.classList.toggle('active', b.dataset.unit === state.unit));
+
+  renderPlan();
+}
+
+function buildChips(containerId, values, current, label, onPick) {
+  const el = $(containerId);
+  el.innerHTML = '';
+  values.forEach((v) => {
+    const b = document.createElement('button');
+    b.className = 'chip' + (v === current ? ' active' : '');
+    b.textContent = label(v);
+    b.addEventListener('click', () => onPick(v));
+    el.appendChild(b);
   });
 }
 
-// === Event Bindings ===
+function renderPlan() {
+  const list = $('plan-list');
+  list.innerHTML = '';
+  $('plan-empty').hidden = state.plan.length > 0;
+  $('plan-clear').hidden = state.plan.length === 0;
+
+  state.plan.forEach((item, idx) => {
+    // Convert to current unit for display
+    let sec = item.paceSec;
+    if (item.unit !== state.unit) {
+      sec = state.unit === 'mi' ? sec * MILE_TO_KM : sec / MILE_TO_KM;
+    }
+    const speed = roundToStep(paceToSpeed(sec));
+    const active = Math.abs(sec - state.paceSec) < 1;
+
+    const li = document.createElement('li');
+    li.className = 'plan-item' + (active ? ' active' : '');
+
+    const main = document.createElement('button');
+    main.className = 'plan-main';
+    const name = document.createElement('span');
+    name.className = 'plan-name';
+    name.textContent = item.label || `第 ${idx + 1} 段`;
+    const pace = document.createElement('span');
+    pace.className = 'plan-pace';
+    pace.textContent = `${fmtPace(sec)} ${unitPace()}`;
+    const spd = document.createElement('span');
+    spd.className = 'plan-speed';
+    spd.textContent = fmtSpeed(speed);
+    const u = document.createElement('small');
+    u.textContent = unitSpeed();
+    spd.appendChild(u);
+    main.append(name, pace, spd);
+    main.addEventListener('click', () => {
+      state.paceSec = Math.round(sec);
+      afterChange();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+
+    const del = document.createElement('button');
+    del.className = 'plan-del';
+    del.setAttribute('aria-label', '刪除');
+    del.textContent = '×';
+    del.addEventListener('click', () => {
+      state.plan.splice(idx, 1);
+      afterChange();
+    });
+
+    li.append(main, del);
+    list.appendChild(li);
+  });
+}
+
+function afterChange() {
+  state.paceSec = Math.max(60, Math.min(state.paceSec, 99 * 60));
+  save();
+  render();
+  const hero = $('hero');
+  hero.classList.remove('pop');
+  void hero.offsetWidth;
+  hero.classList.add('pop');
+}
+
+// === Actions ===
+function nudgeSpeed(dir) {
+  const cur = roundToStep(paceToSpeed(state.paceSec));
+  const next = Math.max(state.step, cur + dir * state.step);
+  state.paceSec = Math.round(speedToPace(next));
+  afterChange();
+}
+
+function switchUnit(unit) {
+  if (unit === state.unit) return;
+  state.paceSec = Math.round(unit === 'mi' ? state.paceSec * MILE_TO_KM : state.paceSec / MILE_TO_KM);
+  state.unit = unit;
+  afterChange();
+}
+
+function addToPlan() {
+  const label = $('plan-label').value.trim();
+  state.plan.push({ label, paceSec: state.paceSec, unit: state.unit });
+  $('plan-label').value = '';
+  afterChange();
+}
+
+// === Events ===
 function bindEvents() {
   bindTabEvents();
 
-  // Unit selection buttons (converter)
-  speedUnitBtn.addEventListener('click', () => toggleSpeedUnit());
-  paceUnitBtn.addEventListener('click', () => togglePaceUnit());
+  $('speed-up').addEventListener('click', () => nudgeSpeed(1));
+  $('speed-down').addEventListener('click', () => nudgeSpeed(-1));
+  $('sec-plus').addEventListener('click', () => { state.paceSec += 5; afterChange(); });
+  $('sec-minus').addEventListener('click', () => { state.paceSec -= 5; afterChange(); });
 
-  // Track which field was last edited
-  speedInput.addEventListener('input', () => {
-    lastEditedField = 'speed';
-    clearResult();
-  });
-  paceMinInput.addEventListener('input', () => {
-    lastEditedField = 'pace';
-    clearResult();
-  });
-  paceSecInput.addEventListener('input', () => {
-    lastEditedField = 'pace';
-    clearResult();
+  document.querySelectorAll('#step-seg .seg-btn').forEach((b) =>
+    b.addEventListener('click', () => { state.step = parseFloat(b.dataset.step); afterChange(); }));
+  document.querySelectorAll('#unit-seg .seg-btn').forEach((b) =>
+    b.addEventListener('click', () => switchUnit(b.dataset.unit)));
+
+  $('plan-add').addEventListener('click', addToPlan);
+  $('plan-label').addEventListener('keypress', (e) => { if (e.key === 'Enter') addToPlan(); });
+  $('plan-clear').addEventListener('click', () => {
+    if (confirm('清除整份課表？')) { state.plan = []; afterChange(); }
   });
 
-  // Convert / Clear (converter)
-  convertBtn.addEventListener('click', handleConvert);
-  clearBtn.addEventListener('click', clearAll);
-
-  // Enter key to convert (converter)
-  [speedInput, paceMinInput, paceSecInput].forEach(input => {
-    input.addEventListener('keypress', (e) => {
-      if (e.key === 'Enter') handleConvert();
-    });
-  });
-
-  // Auto-format pace seconds
-  paceSecInput.addEventListener('blur', () => {
-    if (paceSecInput.value && paceSecInput.value.length === 1) {
-      paceSecInput.value = paceSecInput.value.padStart(2, '0');
-    }
-  });
-
-  // Race calculator
+  // Race
   raceDistUnitBtn.addEventListener('click', toggleRaceDistUnit);
   raceCalcBtn.addEventListener('click', handleRaceCalc);
   raceClearBtn.addEventListener('click', clearRace);
+  raceUseBtn.addEventListener('click', () => {
+    if (!lastRacePaceKm) return;
+    state.paceSec = Math.round(state.unit === 'mi' ? lastRacePaceKm * MILE_TO_KM : lastRacePaceKm);
+    activateTab('panel-converter');
+    afterChange();
+  });
 
-  // Quick-pick distance buttons
-  quickBtns.forEach(btn => {
+  quickBtns.forEach((btn) => {
     btn.addEventListener('click', () => {
       const km = parseFloat(btn.dataset.km);
-      if (raceDistUnit === 'km') {
-        raceDistInput.value = km;
-      } else {
-        raceDistInput.value = Math.round((km / MILE_TO_KM) * 1000) / 1000;
-      }
-      // Highlight active quick btn
-      quickBtns.forEach(b => b.classList.remove('active'));
+      raceDistInput.value = raceDistUnit === 'km' ? km : Math.round((km / MILE_TO_KM) * 1000) / 1000;
+      quickBtns.forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
     });
   });
-
-  // Enter key to calculate (race)
-  [raceDistInput, raceHrInput, raceMinInput, raceSecInput].forEach(input => {
-    input.addEventListener('keypress', (e) => {
-      if (e.key === 'Enter') handleRaceCalc();
-    });
+  [raceDistInput, raceHrInput, raceMinInput, raceSecInput].forEach((input) => {
+    input.addEventListener('keypress', (e) => { if (e.key === 'Enter') handleRaceCalc(); });
   });
-
-  // Auto-format race sec/min
-  raceSecInput.addEventListener('blur', () => {
-    if (raceSecInput.value && raceSecInput.value.length === 1) {
-      raceSecInput.value = raceSecInput.value.padStart(2, '0');
-    }
-  });
-  raceMinInput.addEventListener('blur', () => {
-    if (raceMinInput.value && raceMinInput.value.length === 1) {
-      raceMinInput.value = raceMinInput.value.padStart(2, '0');
-    }
-  });
+  [raceSecInput, raceMinInput].forEach((inp) => inp.addEventListener('blur', () => {
+    if (inp.value && inp.value.length === 1) inp.value = inp.value.padStart(2, '0');
+  }));
 }
 
-// === Toggle Speed Unit ===
-function toggleSpeedUnit() {
-  speedUnit = speedUnit === 'km/h' ? 'mph' : 'km/h';
-  speedUnitLabel.textContent = speedUnit;
-
-  const speedValue = parseFloat(speedInput.value);
-  if (speedValue > 0) {
-    if (speedUnit === 'mph') {
-      speedInput.value = Math.round((speedValue / MILE_TO_KM) * 10) / 10;
-    } else {
-      speedInput.value = Math.round((speedValue * MILE_TO_KM) * 10) / 10;
-    }
-
-    const paceMin = parseInt(paceMinInput.value) || 0;
-    const paceSec = parseInt(paceSecInput.value) || 0;
-    if (paceMin > 0 || paceSec > 0) {
-      const newSpeedValue = parseFloat(speedInput.value);
-      let speedInKmh = newSpeedValue;
-      if (speedUnit === 'mph') speedInKmh = newSpeedValue * MILE_TO_KM;
-      const paceInMinKm = speedToPace(speedInKmh);
-      let finalPace = paceUnit === 'min/mile' ? paceInMinKm * MILE_TO_KM : paceInMinKm;
-      const newPaceMin = Math.floor(finalPace);
-      const newPaceSec = Math.round((finalPace - newPaceMin) * 60);
-      paceMinInput.value = newPaceMin;
-      paceSecInput.value = newPaceSec.toString().padStart(2, '0');
-      showResult(`${newSpeedValue} ${speedUnit} = ${newPaceMin}:${newPaceSec.toString().padStart(2, '0')} ${paceUnit}`, true);
-    }
-  }
-  saveToStorage();
+function activateTab(targetId) {
+  tabBtns.forEach((b) => {
+    const on = b.getAttribute('aria-controls') === targetId;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  panels.forEach((p) => {
+    const on = p.id === targetId;
+    p.classList.toggle('active', on);
+    p.hidden = !on;
+  });
+}
+function bindTabEvents() {
+  tabBtns.forEach((btn) => btn.addEventListener('click', () => activateTab(btn.getAttribute('aria-controls'))));
 }
 
-// === Toggle Pace Unit ===
-function togglePaceUnit() {
-  paceUnit = paceUnit === 'min/km' ? 'min/mile' : 'min/km';
-  paceUnitLabel.textContent = paceUnit;
-
-  const paceMin = parseInt(paceMinInput.value) || 0;
-  const paceSec = parseInt(paceSecInput.value) || 0;
-  const totalPaceMinutes = paceMin + paceSec / 60;
-
-  if (totalPaceMinutes > 0) {
-    let newPaceMinutes;
-    if (paceUnit === 'min/mile') {
-      newPaceMinutes = totalPaceMinutes * MILE_TO_KM;
-    } else {
-      newPaceMinutes = totalPaceMinutes / MILE_TO_KM;
-    }
-    const newPaceMin = Math.floor(newPaceMinutes);
-    const newPaceSec = Math.round((newPaceMinutes - newPaceMin) * 60);
-    paceMinInput.value = newPaceMin;
-    paceSecInput.value = newPaceSec.toString().padStart(2, '0');
-
-    const newTotal = newPaceMin + newPaceSec / 60;
-    let paceInMinKm = paceUnit === 'min/mile' ? newTotal / MILE_TO_KM : newTotal;
-    const speedInKmh = paceToSpeed(paceInMinKm);
-    let finalSpeed = speedUnit === 'mph' ? speedInKmh / MILE_TO_KM : speedInKmh;
-    const speedRounded = Math.round(finalSpeed * 10) / 10;
-    speedInput.value = speedRounded;
-    showResult(`${newPaceMin}:${newPaceSec.toString().padStart(2, '0')} ${paceUnit} = ${speedRounded} ${speedUnit}`, true);
-  }
-  saveToStorage();
-}
-
-// === Toggle Race Distance Unit ===
+// === Race distance unit ===
 function toggleRaceDistUnit() {
-  const prev = raceDistUnit;
   raceDistUnit = raceDistUnit === 'km' ? 'mi' : 'km';
   raceDistUnitLabel.textContent = raceDistUnit;
-
   const val = parseFloat(raceDistInput.value);
   if (val > 0) {
-    if (raceDistUnit === 'mi') {
-      raceDistInput.value = Math.round((val / MILE_TO_KM) * 1000) / 1000;
-    } else {
-      raceDistInput.value = Math.round((val * MILE_TO_KM) * 1000) / 1000;
-    }
-    // Update quick-pick highlights
+    raceDistInput.value = raceDistUnit === 'mi'
+      ? Math.round((val / MILE_TO_KM) * 1000) / 1000
+      : Math.round(val * MILE_TO_KM * 1000) / 1000;
     const kmVal = raceDistUnit === 'km' ? parseFloat(raceDistInput.value) : parseFloat(raceDistInput.value) * MILE_TO_KM;
-    updateQuickPickHighlight(kmVal);
+    quickBtns.forEach((b) => b.classList.toggle('active', Math.abs(parseFloat(b.dataset.km) - kmVal) < 0.01));
   }
-}
-
-function updateQuickPickHighlight(kmVal) {
-  quickBtns.forEach(btn => {
-    const btnKm = parseFloat(btn.dataset.km);
-    btn.classList.toggle('active', Math.abs(btnKm - kmVal) < 0.01);
-  });
-}
-
-// === Update Unit Labels ===
-function updateUnitLabels() {
-  speedUnitLabel.textContent = speedUnit;
-  paceUnitLabel.textContent = paceUnit;
-  raceDistUnitLabel.textContent = raceDistUnit;
-}
-
-// === Converter: Convert Logic ===
-function handleConvert() {
-  const speedValue = parseFloat(speedInput.value);
-  const paceMin = parseInt(paceMinInput.value) || 0;
-  const paceSec = parseInt(paceSecInput.value) || 0;
-  const totalPaceMinutes = paceMin + paceSec / 60;
-
-  let result = '';
-
-  if (lastEditedField === 'speed' && speedValue > 0) {
-    let speedInKmh = speedUnit === 'mph' ? speedValue * MILE_TO_KM : speedValue;
-    const paceInMinKm = speedToPace(speedInKmh);
-    let finalPace = paceUnit === 'min/mile' ? paceInMinKm * MILE_TO_KM : paceInMinKm;
-    const paceMinResult = Math.floor(finalPace);
-    const paceSecResult = Math.round((finalPace - paceMinResult) * 60);
-    paceMinInput.value = paceMinResult;
-    paceSecInput.value = paceSecResult.toString().padStart(2, '0');
-    result = `${speedValue} ${speedUnit} = ${paceMinResult}:${paceSecResult.toString().padStart(2, '0')} ${paceUnit}`;
-  }
-  else if (lastEditedField === 'pace' && totalPaceMinutes > 0) {
-    let paceInMinKm = paceUnit === 'min/mile' ? totalPaceMinutes / MILE_TO_KM : totalPaceMinutes;
-    const speedInKmh = paceToSpeed(paceInMinKm);
-    let finalSpeed = speedUnit === 'mph' ? speedInKmh / MILE_TO_KM : speedInKmh;
-    const speedRounded = Math.round(finalSpeed * 10) / 10;
-    speedInput.value = speedRounded;
-    result = `${paceMin}:${paceSec.toString().padStart(2, '0')} ${paceUnit} = ${speedRounded} ${speedUnit}`;
-  }
-  else {
-    showResult('請輸入配速或速度', false);
-    return;
-  }
-
-  showResult(result, true);
-  saveToStorage();
 }
 
 // === Race Pace Calculator ===
@@ -285,6 +278,7 @@ function handleRaceCalc() {
   const sec = parseInt(raceSecInput.value) || 0;
 
   if (!distRaw || distRaw <= 0) {
+    raceUseBtn.hidden = true;
     showRaceResult('請輸入距離', false);
     return;
   }
@@ -324,28 +318,8 @@ function handleRaceCalc() {
   lines.push({ label: '均速 (配速)', value: `${paceMileM}:${paceMileS.toString().padStart(2, '0')} min/mi` });
   lines.push({ label: '均速 (時速)', value: `${(speedKmh / MILE_TO_KM).toFixed(1)} mph` });
 
+  lastRacePaceKm = paceMinKm * 60;
   showRaceResult(lines, true);
-}
-
-// === Speed to Pace ===
-function speedToPace(speed) {
-  return 60 / speed;
-}
-
-// === Pace to Speed ===
-function paceToSpeed(paceMinutes) {
-  return 60 / paceMinutes;
-}
-
-// === Show Result (Converter) ===
-function showResult(text, isSuccess) {
-  resultDisplay.classList.toggle('has-result', isSuccess);
-  resultDisplay.innerHTML = isSuccess
-    ? `<p class="result-text">${text}</p>`
-    : `<p class="result-text">${text}</p>`;
-
-  resultDisplay.style.transform = 'scale(1.02)';
-  setTimeout(() => { resultDisplay.style.transform = 'scale(1)'; }, 150);
 }
 
 // === Show Result (Race) ===
@@ -353,6 +327,7 @@ function showRaceResult(lines, isSuccess) {
   raceResultDisplay.classList.toggle('has-result', isSuccess);
 
   if (!isSuccess) {
+    raceUseBtn.hidden = true;
     raceResultDisplay.innerHTML = `<p class="result-text">${lines}</p>`;
     return;
   }
@@ -380,23 +355,7 @@ function showRaceResult(lines, isSuccess) {
     </div>
   `;
   raceResultDisplay.innerHTML = html;
-  raceResultDisplay.style.transform = 'scale(1.02)';
-  setTimeout(() => { raceResultDisplay.style.transform = 'scale(1)'; }, 150);
-}
-
-// === Clear Result (Converter) ===
-function clearResult() {
-  resultDisplay.classList.remove('has-result');
-  resultDisplay.innerHTML = '<p class="result-text">輸入配速或速度後按換算</p>';
-}
-
-// === Clear All (Converter) ===
-function clearAll() {
-  speedInput.value = '';
-  paceMinInput.value = '';
-  paceSecInput.value = '';
-  clearResult();
-  saveToStorage();
+  raceUseBtn.hidden = false;
 }
 
 // === Clear Race ===
@@ -406,39 +365,33 @@ function clearRace() {
   raceMinInput.value = '';
   raceSecInput.value = '';
   quickBtns.forEach(b => b.classList.remove('active'));
+  raceUseBtn.hidden = true;
   raceResultDisplay.classList.remove('has-result');
   raceResultDisplay.innerHTML = '<p class="result-text">輸入距離與完賽時間後計算均速</p>';
 }
 
 // === Local Storage ===
-function saveToStorage() {
-  const data = {
-    speedUnit,
-    paceUnit,
-    raceDistUnit,
-    speed: speedInput.value,
-    paceMin: paceMinInput.value,
-    paceSec: paceSecInput.value,
-    lastEdited: lastEditedField
-  };
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+function save() {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) { /* ignore */ }
+}
+function load() {
+  try {
+    const d = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    if (!d) return;
+    if (d.unit === 'km' || d.unit === 'mi') state.unit = d.unit;
+    if ([0.1, 0.5, 1].includes(d.step)) state.step = d.step;
+    if (Number.isFinite(d.paceSec) && d.paceSec >= 60) state.paceSec = Math.round(d.paceSec);
+    if (Array.isArray(d.plan)) {
+      state.plan = d.plan.filter((p) => p && Number.isFinite(p.paceSec)).slice(0, 30)
+        .map((p) => ({ label: String(p.label || '').slice(0, 12), paceSec: p.paceSec, unit: p.unit === 'mi' ? 'mi' : 'km' }));
+    }
+  } catch (e) { /* ignore */ }
 }
 
-function loadFromStorage() {
-  try {
-    const data = JSON.parse(localStorage.getItem(STORAGE_KEY));
-    if (data) {
-      speedUnit = data.speedUnit || 'km/h';
-      paceUnit = data.paceUnit || 'min/km';
-      raceDistUnit = data.raceDistUnit || 'km';
-      speedInput.value = data.speed || '';
-      paceMinInput.value = data.paceMin || '';
-      paceSecInput.value = data.paceSec || '';
-      lastEditedField = data.lastEdited || 'speed';
-    }
-  } catch (e) {
-    // Ignore storage errors
-  }
+function init() {
+  load();
+  bindEvents();
+  render();
 }
 
 // === Service Worker Registration ===
